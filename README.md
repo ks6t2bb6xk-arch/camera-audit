@@ -36,6 +36,7 @@ It offers a quick scan when there is no saved scan, or the saved one is more tha
 | `i 1` | Ports, posture, ONVIF identity and CVE matches |
 | `c 1` | Check a camera's posture and ONVIF identity after approval |
 | `e` | List UPnP port mappings on the default gateway |
+| `o` | What the internet already sees for your public IP |
 | `d` | Show changes since the previous scan of the same CIDR |
 | `s` / `f` | Quick scan / full scan (`s <CIDR>` for another network) |
 | `a` | Show all devices or camera candidates only |
@@ -46,6 +47,8 @@ A quick scan checks only common camera ports (80, 443, 554, 2020, 8000, 8080, 85
 The CLI equivalents are `camera-audit check IP [--offline]`, `camera-audit exposure`, and `camera-audit diff`. The diff matches devices by MAC when available, falls back to IP, and compares port changes only within the profiles' shared coverage. Terminal scans show a short diff summary automatically.
 
 Exposure lists read-only UPnP mappings and marks internal addresses matching camera candidates from the latest scan. No UPnP answer means exposure is unknown. Manual router forwards are not visible.
+
+`camera-audit outside` (`o`) covers that gap from the other side. After approval it asks api.ipify.org for your public IPv4 address and looks it up in [Shodan InternetDB](https://internetdb.shodan.io/). It accepts no other address, stores nothing, and stops when a VPN is the default route. The data can be days old, an empty record does not prove safety, and behind carrier NAT the address is shared. Check Shodan's terms before any commercial use.
 
 ## Browser interface
 

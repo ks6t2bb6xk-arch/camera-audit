@@ -11,7 +11,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import __version__
-from . import audit_scan, diff, exposure, local_network, onvif, posture, preview, rtsp_discovery, scanner, storage
+from . import audit_scan, diff, exposure, local_network, onvif, outside, posture, preview, rtsp_discovery, scanner, storage
 from . import watch as watch_flow
 from .nvd import enrich_hosts
 
@@ -43,6 +43,7 @@ def _parser() -> argparse.ArgumentParser:
     check = commands.add_parser("check", help="Check posture and ONVIF identity after approval")
     check.add_argument("ip")
     check.add_argument("--offline", action="store_true", help="Use only the local NVD cache")
+    commands.add_parser("outside", help="Look up your public IP in Shodan InternetDB after approval")
     commands.add_parser("diff", help="Compare the latest scan with the previous scan of its network")
     cameras = commands.add_parser("cameras", help="Camera candidates and approvals")
     cam_cmd = cameras.add_subparsers(dest="camera_command", required=True)
@@ -283,6 +284,8 @@ def main(argv: list[str] | None = None) -> int:
                     return 1
                 lines = posture.detail_lines(host)
                 print("\n".join(lines) if lines else "No findings from these checks.")
+            if args.command == "outside":
+                outside.display()
             if args.command == "diff":
                 diff.display(db)
     except (ValueError, EOFError, OSError, scanner.ScanError, onvif.OnvifError, preview.PreviewError) as exc:

@@ -9,7 +9,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from . import audit_scan, cli, diff, exposure, local_network, onvif, posture, preview, scanner, storage, watch
+from . import audit_scan, cli, diff, exposure, local_network, onvif, outside, posture, preview, scanner, storage, watch
 from .watch import clean
 
 
@@ -17,6 +17,7 @@ HELP = """  <number>   watch that camera
   i <number> details, posture and CVE matches
   c <number> check camera posture and ONVIF identity after approval
   e          list the default router's UPnP port mappings
+  o          what the internet sees (your public IP, via Shodan InternetDB)
   d          compare the latest scan with the previous scan of its network
   s          quick scan (camera ports only)
   f          full scan (top 1,000 ports too; slower)
@@ -192,7 +193,7 @@ def _loop(db) -> int:
             displayed_scan = latest[0]
         redraw = False
         try:
-            words = input("\nnumber, s, f, a, i, c, e, d, q, ? > ").split()
+            words = input("\nnumber, s, f, a, i, c, e, o, d, q, ? > ").split()
         except (EOFError, KeyboardInterrupt):
             print()
             return 0
@@ -219,6 +220,8 @@ def _loop(db) -> int:
                     redraw = True
             elif command == "e":
                 exposure.display(db)
+            elif command == "o":
+                outside.display()
             elif command == "d":
                 diff.display(db)
             elif command.isdecimal():
