@@ -54,6 +54,28 @@ def _default_interface() -> str:
     return interface
 
 
+def default_gateway() -> ipaddress.IPv4Address:
+    """Read the default IPv4 gateway without sending traffic."""
+    if sys.platform == "darwin":
+        output = _run(["route", "-n", "get", "default"])
+        match = re.search(r"^\s*gateway:\s*(\S+)\s*$", output, re.MULTILINE)
+    elif sys.platform.startswith("linux"):
+        output = _run(["ip", "-4", "route", "show", "default"])
+        first_route = next((line for line in output.splitlines() if line.strip()), "")
+        match = re.search(r"(?:^|\s)via\s+(\S+)", first_route)
+    else:
+        raise LocalNetworkError("Automatic gateway detection supports macOS and Linux only.")
+    if match:
+        try:
+            address = ipaddress.IPv4Address(match.group(1))
+            if not (address.is_unspecified or address.is_multicast or address.is_loopback
+                    or address == ipaddress.IPv4Address("255.255.255.255")):
+                return address
+        except ipaddress.AddressValueError:
+            pass
+    raise LocalNetworkError("Could not identify the default IPv4 gateway.")
+
+
 def _macos_addresses(interface: str) -> list[tuple[ipaddress.IPv4Address, ipaddress.IPv4Network]]:
     output = _run(["ifconfig", interface])
     found = []

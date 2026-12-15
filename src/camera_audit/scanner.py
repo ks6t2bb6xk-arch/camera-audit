@@ -113,6 +113,7 @@ def parse_nmap(xml_text: str) -> list[dict]:
                 "protocol": port.get("protocol"),
                 "port": int(port.get("portid", "0")),
                 "service": service.get("name") if service is not None else None,
+                **({"tunnel": service.get("tunnel")} if service is not None and service.get("tunnel") else {}),
                 "product": service.get("product") if service is not None else None,
                 "version": service.get("version") if service is not None else None,
                 "extrainfo": service.get("extrainfo") if service is not None else None,

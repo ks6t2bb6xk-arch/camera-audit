@@ -156,6 +156,12 @@ def latest_scan(db: sqlite3.Connection) -> tuple[int, dict] | None:
     return (row["id"], json.loads(row["report_json"])) if row else None
 
 
+def previous_scan(db: sqlite3.Connection, cidr: str, scan_id: int) -> dict | None:
+    row = db.execute("SELECT report_json FROM scans WHERE cidr = ? AND id < ? ORDER BY id DESC LIMIT 1",
+                     (cidr, scan_id)).fetchone()
+    return json.loads(row["report_json"]) if row else None
+
+
 def authorized_candidate(db: sqlite3.Connection, ip: str) -> tuple[int, dict]:
     address = ipaddress.ip_address(ip)
     latest = latest_scan(db)
@@ -187,6 +193,21 @@ def host_identity(host: dict, scan_id: int) -> tuple[str, str, str | None]:
 def scan_by_id(db: sqlite3.Connection, scan_id: int) -> dict | None:
     row = db.execute("SELECT report_json FROM scans WHERE id = ?", (scan_id,)).fetchone()
     return json.loads(row["report_json"]) if row else None
+
+
+def save_host_check(db: sqlite3.Connection, scan_id: int, ip: str, updates: dict) -> dict:
+    """Merge a completed check into the latest report under a write transaction."""
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        latest = latest_scan(db)
+        if latest is None or latest[0] != scan_id:
+            raise ValueError("The latest scan changed before the check could be saved.")
+        report = latest[1]
+        host = next(item for item in report["hosts"] if item["ip"] == ip)
+        host.update(updates)
+        db.execute("UPDATE scans SET report_json = ? WHERE id = ?",
+                   (json.dumps(report, ensure_ascii=False), scan_id))
+    return host
 
 
 def get_connection(db: sqlite3.Connection, device_key: str) -> sqlite3.Row | None:

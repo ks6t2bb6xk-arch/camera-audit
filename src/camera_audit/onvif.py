@@ -26,8 +26,11 @@ class OnvifAuthRequired(OnvifError):
 
 
 def validate_device_url(url: str, ip: str, schemes: tuple[str, ...]) -> str:
+    if any(not char.isprintable() or char.isspace() for char in url) or "\\" in url:
+        raise ValueError("Invalid device URL.")
     parsed = urlsplit(url)
-    if parsed.scheme not in schemes or parsed.hostname != ip or parsed.username or parsed.password:
+    if (parsed.scheme not in schemes or parsed.hostname != ip or parsed.username is not None
+            or parsed.password is not None or parsed.port == 0):
         raise ValueError("URL scheme or target IP does not match the approved camera; URLs must not contain passwords.")
     if parsed.fragment:
         raise ValueError("URL must not contain a fragment.")
@@ -130,7 +133,8 @@ def _security_header(username: str | None, password: str | None) -> str:
             "</wsse:UsernameToken></wsse:Security></s:Header>")
 
 
-def _request(url: str, ip: str, body: str, username: str | None, password: str | None) -> ET.Element:
+def _request(url: str, ip: str, body: str, username: str | None, password: str | None,
+             *, post=None) -> ET.Element:
     validate_device_url(url, ip, ("http", "https"))
     envelope = ("<s:Envelope xmlns:s=\"http://www.w3.org/2003/05/soap-envelope\" "
                 "xmlns:tds=\"http://www.onvif.org/ver10/device/wsdl\" "
@@ -138,10 +142,13 @@ def _request(url: str, ip: str, body: str, username: str | None, password: str |
                 "xmlns:tt=\"http://www.onvif.org/ver10/schema\">"
                 + _security_header(username, password) + "<s:Body>" + body + "</s:Body></s:Envelope>")
     try:
-        response = requests.post(url, data=envelope.encode(),
-                                 headers={"Content-Type": "application/soap+xml; charset=utf-8"},
-                                 auth=HTTPDigestAuth(username, password) if username and password else None,
-                                 timeout=8, allow_redirects=False)
+        post = post or requests.post
+        response = post(url, data=envelope.encode(),
+                        headers={"Content-Type": "application/soap+xml; charset=utf-8"},
+                        auth=HTTPDigestAuth(username, password) if username and password else None,
+                        timeout=8, allow_redirects=False)
+        if 300 <= response.status_code < 400:
+            raise OnvifError("ONVIF returned a redirect.")
         if response.status_code == 401 or _is_auth_fault(response.content):
             raise OnvifAuthRequired("ONVIF authentication is required or the credentials were rejected.")
         response.raise_for_status()
@@ -153,6 +160,21 @@ def _request(url: str, ip: str, body: str, username: str | None, password: str |
     if _find_text(root, "Fault") or any(el.tag.rsplit("}", 1)[-1] == "Fault" for el in root.iter()):
         raise OnvifError("Camera rejected the ONVIF request.")
     return root
+
+
+def get_device_information(device_url: str, ip: str, username: str | None = None,
+                           password: str | None = None) -> dict[str, str]:
+    with requests.Session() as session:
+        # A local unauthenticated probe must bypass proxies and implicit netrc credentials.
+        session.trust_env = False
+        root = _request(device_url, ip, "<tds:GetDeviceInformation/>", username, password,
+                        post=session.post)
+    for element in root.iter():
+        if element.tag.rsplit("}", 1)[-1] == "GetDeviceInformationResponse":
+            fields = {child.tag.rsplit("}", 1)[-1]: (child.text or "").strip() for child in element}
+            return {"manufacturer": fields.get("Manufacturer", ""),
+                    "model": fields.get("Model", ""), "firmware": fields.get("FirmwareVersion", "")}
+    raise OnvifError("No ONVIF device information response.")
 
 
 def list_profiles(device_url: str, ip: str,

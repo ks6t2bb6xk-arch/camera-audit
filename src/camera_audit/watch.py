@@ -58,7 +58,7 @@ class ConsoleInteraction:
         return _manual_url(ip)
 
     def notice(self, message: str) -> None:
-        print(message)
+        print(clean(message))
 
 
 def _rtsp_ports(host: dict) -> list[int]:
@@ -128,12 +128,13 @@ def _show_candidate(host: dict, scan_id: int, db, number: int | None = None) -> 
     rtsp = ", ".join(map(str, _rtsp_ports(host))) or "none"
     vendor = host.get("mac_vendor") or "unknown"
     prefix = f"{number}. " if number is not None else ""
-    print(f"{prefix}{host['ip']} | vendor: {vendor} | services: {services} | RTSP ports: {rtsp} | {_status(host, scan_id, db)}")
+    print(clean(f"{prefix}{host['ip']} | vendor: {vendor} | services: {services} | "
+                f"RTSP ports: {rtsp} | {_status(host, scan_id, db)}"))
 
 
 def _credentials(record: dict) -> tuple[str, str]:
     suggested = record.get("username") or ""
-    prompt = f"Username [{suggested}]: " if suggested else "Username (blank cancels): "
+    prompt = f"Username [{clean(suggested)}]: " if suggested else "Username (blank cancels): "
     username = input(prompt).strip() or suggested
     if not username:
         raise Cancelled
@@ -293,13 +294,13 @@ def inspect(db, ip: str, paths: tuple[str, ...] | list[str] = rtsp_discovery.DEF
     _show_candidate(host, scan_id, db)
     record = _fresh_record(host, scan_id, db)
     print(f"ONVIF endpoint: {'found' if record['onvif_url'] else 'not found'}")
-    print(f"Verification: {record['verification_status']}")
-    print(f"Saved media profile: {record['profile_token'] or 'none'}")
+    print(f"Verification: {clean(record['verification_status'])}")
+    print(f"Saved media profile: {clean(record['profile_token'] or 'none')}")
     print(f"Authentication: {'required' if record['auth_required'] else 'not observed'}")
     if record["rtsp_url_secret"]:
         print("Saved stream URL: stored securely")
     elif record["rtsp_url"]:
-        print(f"Saved stream URL: {record['rtsp_url']}")
+        print(f"Saved stream URL: {clean(record['rtsp_url'])}")
     print(f"Last successful preview: {record['last_success_at'] or 'none'}")
     if not _yes("Run bounded stream discovery for this camera? [y/N] "):
         return 0

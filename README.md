@@ -33,12 +33,19 @@ It offers a quick scan when there is no saved scan, or the saved one is more tha
 | Key | Action |
 | --- | --- |
 | `1`, `2`, … | Watch that camera |
-| `i 1` | Ports, camera evidence and CVE matches |
+| `i 1` | Ports, posture, ONVIF identity and CVE matches |
+| `c 1` | Check a camera's posture and ONVIF identity after approval |
+| `e` | List UPnP port mappings on the default gateway |
+| `d` | Show changes since the previous scan of the same CIDR |
 | `s` / `f` | Quick scan / full scan (`s <CIDR>` for another network) |
 | `a` | Show all devices or camera candidates only |
 | `q` | Quit |
 
 A quick scan checks only common camera ports (80, 443, 554, 2020, 8000, 8080, 8554, 8899, 10554, 34567, 37777). A full scan adds Nmap's top 1,000 TCP ports. Every scan shows its target and asks for confirmation.
+
+The CLI equivalents are `camera-audit check IP [--offline]`, `camera-audit exposure`, and `camera-audit diff`. The diff matches devices by MAC when available, falls back to IP, and compares port changes only within the profiles' shared coverage. Terminal scans show a short diff summary automatically.
+
+Exposure lists read-only UPnP mappings and marks internal addresses matching camera candidates from the latest scan. No UPnP answer means exposure is unknown. Manual router forwards are not visible.
 
 ## Browser interface
 
@@ -113,7 +120,9 @@ Passwords are never written to SQLite or JSON. Stream URLs containing query para
 
 ## Interpreting findings
 
-NVD is queried only for versioned CPEs reported by Nmap. An empty CVE list for a service without a CPE does not mean that service is secure. IP addresses, MAC addresses, and stream details are not sent to NVD. CVE matches include the CPE, port, version, source, and lookup time. Confirm a finding separately before calling it a vulnerability. Offline and unavailable lookups are identified by their cache status.
+Scan CVE matches use versioned CPEs reported by Nmap and include the port, version, source, and lookup time. An approved camera check may also search NVD using only a specific ONVIF manufacturer and model. These results are shown separately as **keyword match, unconfirmed**. Offline and unavailable lookups are identified by their cache status.
+
+Posture checks report Telnet and HTTP without observed HTTPS from scan evidence. The active check looks for valid video SDP from unauthenticated RTSP DESCRIBE and for unauthenticated ONVIF device information. It can reuse saved ONVIF credentials approved for the exact IP if the device requires authentication. The check saves findings and manufacturer, model, and firmware in the latest stored report. Use `camera-audit report --json PATH` to export the updated report.
 
 An RTSP `401` response indicates authentication is required; it does not prove that a tested path exists. A valid SDP response identifies a stream endpoint but does not prove that unauthenticated live video is available. `watch` opens video only after explicit confirmation, decodes it in memory, and pipes raw frames to `ffplay` without creating a video file.
 

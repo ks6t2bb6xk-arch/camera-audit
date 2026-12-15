@@ -1,4 +1,4 @@
-"""Conservative CPE-based NVD lookup with a local SQLite cache."""
+"""CPE and keyword NVD lookups with a shared local cache."""
 
 from __future__ import annotations
 
@@ -79,7 +79,14 @@ class NVDClient:
         self._last_request = 0.0
 
     def lookup(self, cpe: str) -> tuple[list[dict], str, str | None]:
-        row = self.db.execute("SELECT fetched_at, payload_json FROM nvd_cache WHERE cpe = ?", (cpe,)).fetchone()
+        return self._lookup(cpe, API_URL + "?isVulnerable", {"cpeName": cpe})
+
+    def lookup_keywords(self, manufacturer: str, model: str) -> tuple[list[dict], str, str | None]:
+        terms = f"{manufacturer} {model}"
+        return self._lookup(f"keyword:{terms.casefold()}", API_URL, {"keywordSearch": terms})
+
+    def _lookup(self, key: str, url: str, params: dict) -> tuple[list[dict], str, str | None]:
+        row = self.db.execute("SELECT fetched_at, payload_json FROM nvd_cache WHERE cpe = ?", (key,)).fetchone()
         if row:
             age = datetime.now(timezone.utc).timestamp() - datetime.fromisoformat(row["fetched_at"]).timestamp()
             if age < CACHE_SECONDS:
@@ -91,8 +98,7 @@ class NVDClient:
             if self._last_request and elapsed < 6:
                 time.sleep(6 - elapsed)
             self._last_request = time.monotonic()
-            response = requests.get(API_URL + "?isVulnerable",
-                                    params={"cpeName": cpe, "resultsPerPage": 2000},
+            response = requests.get(url, params={**params, "resultsPerPage": 2000},
                                     headers={"User-Agent": "camera-audit/0.2"}, timeout=20)
             response.raise_for_status()
             payload = response.json()
@@ -102,7 +108,7 @@ class NVDClient:
             findings = _summarize(payload)
             fetched_at = datetime.now(timezone.utc).isoformat()
             self.db.execute("INSERT OR REPLACE INTO nvd_cache(cpe, fetched_at, payload_json) VALUES (?, ?, ?)",
-                            (cpe, fetched_at, json.dumps(findings)))
+                            (key, fetched_at, json.dumps(findings)))
             self.db.commit()
             return findings, "live", fetched_at
         except (requests.RequestException, ValueError, KeyError):

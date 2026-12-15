@@ -6,7 +6,7 @@ from functools import partial
 from pathlib import Path
 from typing import Callable
 
-from . import onvif, scanner, storage
+from . import onvif, posture, scanner, storage
 from .nvd import NVDClient, enrich_hosts
 
 
@@ -42,6 +42,8 @@ def run_scan(db, cidr: str, *, offline: bool = False, destination: Path | None =
         enrich_fn(hosts, NVDClient(db, offline=offline))
     if cancel_event is not None and cancel_event.is_set():
         raise scanner.ScanCancelled("Scan cancelled.")
+    for host in hosts:
+        host["posture_findings"] = posture.passive_findings(host)
     report = {
         "schema_version": 1,
         "created_at": storage.utc_now(),

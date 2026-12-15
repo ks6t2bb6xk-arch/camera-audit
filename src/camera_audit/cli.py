@@ -11,7 +11,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import __version__
-from . import audit_scan, local_network, onvif, preview, rtsp_discovery, scanner, storage, watch as watch_flow
+from . import audit_scan, diff, exposure, local_network, onvif, posture, preview, rtsp_discovery, scanner, storage
+from . import watch as watch_flow
 from .nvd import enrich_hosts
 
 
@@ -38,6 +39,11 @@ def _parser() -> argparse.ArgumentParser:
     report = commands.add_parser("report", help="Show a saved scan")
     report.add_argument("scan_id", nargs="?", type=int)
     report.add_argument("--json", type=Path, help="Export the report as JSON")
+    commands.add_parser("exposure", help="List the default router's UPnP port mappings")
+    check = commands.add_parser("check", help="Check posture and ONVIF identity after approval")
+    check.add_argument("ip")
+    check.add_argument("--offline", action="store_true", help="Use only the local NVD cache")
+    commands.add_parser("diff", help="Compare the latest scan with the previous scan of its network")
     cameras = commands.add_parser("cameras", help="Camera candidates and approvals")
     cam_cmd = cameras.add_subparsers(dest="camera_command", required=True)
     cam_cmd.add_parser("candidates")
@@ -110,11 +116,11 @@ def _summary(report: dict) -> None:
     for host in report["hosts"]:
         label = " [CAMERA CANDIDATE]" if host["camera_candidate"] else ""
         ports = ", ".join(f"{port['port']}/{port['protocol']} {port.get('service') or '?'}" for port in host["ports"])
-        print(f"{host['ip']}{label} | {ports or 'no open TCP ports found'}")
+        print(watch_flow.clean(f"{host['ip']}{label} | {ports or 'no open TCP ports found'}"))
         if host["camera_candidate"]:
-            print("  Evidence: " + "; ".join(host["camera_evidence"]))
+            print("  Evidence: " + watch_flow.clean("; ".join(host["camera_evidence"])))
         for finding in host.get("vulnerabilities", []):
-            print(f"  {finding['id']} — potential impact; CVSS {finding.get('score') or '?'}; {finding['url']}")
+            print(watch_flow.clean(f"  {finding['id']} — potential impact; CVSS {finding.get('score') or '?'}; {finding['url']}"))
         if host.get("nvd_status") in ("lookup_unavailable", "offline_unavailable", "stale_cache"):
             print(f"  NVD status: {host['nvd_status']}")
 
@@ -169,7 +175,7 @@ def _cameras(args, db) -> int:
         storage.get_scope(db, latest[1]["cidr"])
         for host in latest[1]["hosts"]:
             if host["camera_candidate"]:
-                print(f"{host['ip']}: {', '.join(host['camera_evidence'])}")
+                print(watch_flow.clean(f"{host['ip']}: {', '.join(host['camera_evidence'])}"))
         return 0
     if args.camera_command == "list":
         query = ("SELECT * FROM camera_connections WHERE approved_ip IS NOT NULL "
@@ -177,8 +183,8 @@ def _cameras(args, db) -> int:
                  "ORDER BY last_seen_ip")
         for row in db.execute(query):
             rtsp_label = "[stored securely]" if row["rtsp_url_secret"] else row["rtsp_url"] or "-"
-            print(f"{row['approved_ip']} | RTSP: {rtsp_label} | ONVIF: {row['onvif_url'] or '-'} | "
-                  f"username: {row['username'] or '-'}")
+            print(watch_flow.clean(f"{row['approved_ip']} | RTSP: {rtsp_label} | ONVIF: {row['onvif_url'] or '-'} | "
+                                   f"username: {row['username'] or '-'}"))
         return 0
     ip = str(ipaddress.ip_address(args.ip))
     scan_id, host = storage.authorized_candidate(db, ip)
@@ -268,8 +274,19 @@ def main(argv: list[str] | None = None) -> int:
                 return _preview(args, db)
             if args.command == "watch":
                 return _watch(args, db)
+            if args.command == "exposure":
+                exposure.display(db)
+            if args.command == "check":
+                host = posture.check(db, args.ip, offline=args.offline)
+                if host is None:
+                    print("Check cancelled.")
+                    return 1
+                lines = posture.detail_lines(host)
+                print("\n".join(lines) if lines else "No findings from these checks.")
+            if args.command == "diff":
+                diff.display(db)
     except (ValueError, EOFError, OSError, scanner.ScanError, onvif.OnvifError, preview.PreviewError) as exc:
-        print(f"Error: {exc}", file=sys.stderr)
+        print(f"Error: {watch_flow.clean(exc)}", file=sys.stderr)
         return 2
     return 0
 
