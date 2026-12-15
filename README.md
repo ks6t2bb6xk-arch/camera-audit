@@ -22,10 +22,28 @@ camera-audit doctor
 
 The existing `.[preview]` extra remains accepted for older installation instructions; preview support is included in the base package in V0.2.
 
-## Browser interface
+## Terminal interface
 
 ```sh
 camera-audit
+```
+
+The first run offers a quick scan of the default-route network and lists camera candidates. Type a number to watch that camera.
+
+| Key | Action |
+| --- | --- |
+| `1`, `2`, … | Watch that camera |
+| `i 1` | Ports, camera evidence and CVE matches |
+| `s` / `f` | Quick scan / full scan (`s <CIDR>` for another network) |
+| `a` | Show all devices or camera candidates only |
+| `q` | Quit |
+
+A quick scan checks only common camera ports (80, 443, 554, 2020, 8000, 8080, 8554, 8899, 10554, 34567, 37777). A full scan adds Nmap's top 1,000 TCP ports. Every scan shows its target and asks for confirmation.
+
+## Browser interface
+
+```sh
+camera-audit web
 ```
 
 The command opens a private interface in your browser. Choose **Scan only** to inventory the authorized network and review live hosts, open services, camera candidates, and possible CVE matches. Choose **Scan + Watch** to run a fresh scan and select a camera for stream inspection. Both modes prefill the default-route network, and you can edit the CIDR before approving the exact target. A non-private lab CIDR requires typing the entire CIDR as confirmation.
@@ -34,7 +52,7 @@ Results are shown 50 devices per page. Use **Camera candidates only** to narrow 
 
 Scan progress, camera selection, credentials, ONVIF profiles, manual RTSP URLs, and approvals are handled in the browser. **Cancel scan** stops an active scan without saving an unfinished report. Stream access and live preview require separate approvals. Video opens in a separate `ffplay` window. The interface binds only to `127.0.0.1`; its session token stays in the page and is not written to browser storage. Use **Close app** when finished.
 
-The CLI remains available for advanced workflows. For example, `camera-audit scan --local` scans the detected network, and `camera-audit watch` uses the latest saved scan. If no scan exists, CLI `watch` offers a local scan:
+Individual commands remain available for scripting and advanced workflows. For example, `camera-audit scan --local` scans the detected network, and `camera-audit watch` uses the latest saved scan. If no scan exists, CLI `watch` offers a local scan:
 
 ```sh
 camera-audit watch

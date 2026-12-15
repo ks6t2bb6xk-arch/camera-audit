@@ -7,7 +7,7 @@ import ipaddress
 from typing import Protocol
 from urllib.parse import urlsplit
 
-from . import onvif, preview, rtsp_discovery, storage
+from . import onvif, preview, rtsp_discovery, scanner, storage
 
 
 class Cancelled(Exception):
@@ -22,8 +22,13 @@ class Interaction(Protocol):
     def notice(self, message: str) -> None: ...
 
 
+def clean(value: object) -> str:
+    """Drop control characters from text supplied by devices on the network."""
+    return "".join(char for char in str(value) if char.isprintable())
+
+
 def _yes(prompt: str) -> bool:
-    return input(prompt).strip().lower() == "yes"
+    return input(prompt).strip().lower() in ("y", "yes")
 
 
 def _choice(count: int, prompt: str) -> int:
@@ -38,12 +43,12 @@ def _choice(count: int, prompt: str) -> int:
 
 class ConsoleInteraction:
     def confirm(self, message: str) -> bool:
-        return _yes(message + " Type 'yes': ")
+        return _yes(message + " [y/N] ")
 
     def choose(self, message: str, options: list[str]) -> int:
         print(message)
         for index, option in enumerate(options, 1):
-            print(f"  {index}. {option}")
+            print(f"  {index}. {clean(option)}")
         return _choice(len(options), "Select a number (0 to cancel): ")
 
     def credentials(self, suggested: str | None) -> tuple[str, str]:
@@ -59,7 +64,7 @@ class ConsoleInteraction:
 def _rtsp_ports(host: dict) -> list[int]:
     return list(dict.fromkeys(port["port"] for port in host.get("ports", [])
                               if "rtsp" in (port.get("service") or "").lower()
-                              or port["port"] in (554, 8554)))[:3]
+                              or port["port"] in scanner.RTSP_PORTS))[:3]
 
 
 def _fresh_record(host: dict, scan_id: int, db) -> dict:
@@ -76,13 +81,6 @@ def _fresh_record(host: dict, scan_id: int, db) -> dict:
                   "onvif_url": None, "profile_token": None, "username": None,
                   "auth_required": 0, "approved_ip": None, "approved_at": None,
                   "last_success_at": None, "verification_status": "unverified"}
-        legacy = storage.get_camera(db, host["ip"])
-        if legacy and legacy["device_key"] == key and legacy["identity_aux"] == aux:
-            record.update(approved_ip=host["ip"], approved_at=legacy["approved_at"],
-                          rtsp_url=legacy["rtsp_url"] if legacy["rtsp_url"] and not urlsplit(legacy["rtsp_url"]).query else None,
-                          rtsp_url_secret=int(bool(legacy["rtsp_url_secret"])),
-                          onvif_url=legacy["onvif_url"] if legacy["onvif_url"] and not urlsplit(legacy["onvif_url"]).query else None,
-                          username=legacy["username"])
     record["last_seen_ip"] = host["ip"]
     if host.get("onvif_url") and not urlsplit(host["onvif_url"]).query:
         record["onvif_url"] = host["onvif_url"]
@@ -298,7 +296,7 @@ def inspect(db, ip: str, paths: tuple[str, ...] | list[str] = rtsp_discovery.DEF
     elif record["rtsp_url"]:
         print(f"Saved stream URL: {record['rtsp_url']}")
     print(f"Last successful preview: {record['last_success_at'] or 'none'}")
-    if not _yes("Run bounded stream discovery for this camera? Type 'yes': "):
+    if not _yes("Run bounded stream discovery for this camera? [y/N] "):
         return 0
     try:
         _prepare(db, scan_id, host, paths, True, ConsoleInteraction())
@@ -351,7 +349,7 @@ def run(db, ip: str | None = None,
     latest = storage.latest_scan(db)
     if latest is None:
         print("No saved scan was found.")
-        if scan_local is None or not _yes("Run a local network scan now? Type 'yes': "):
+        if scan_local is None or not _yes("Run a local network scan now? [y/N] "):
             return 1
         if scan_local() != 0:
             return 1

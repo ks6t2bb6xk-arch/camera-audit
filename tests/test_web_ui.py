@@ -73,9 +73,9 @@ class WebSessionTests(unittest.TestCase):
         self.assertEqual(prompt["kind"], kind)
         self.session.respond(prompt["id"], answer)
 
-    def test_default_cli_opens_browser_interface_and_commands_remain(self):
+    def test_web_command_opens_browser_interface_and_commands_remain(self):
         with patch("camera_audit.web_ui.serve", return_value=0) as serve:
-            self.assertEqual(cli.main([]), 0)
+            self.assertEqual(cli.main(["web"]), 0)
         serve.assert_called_once_with()
         self.assertEqual(cli._parser().parse_args(["scan", "--local"]).command, "scan")
         self.assertEqual(cli._parser().parse_args(["watch"]).command, "watch")

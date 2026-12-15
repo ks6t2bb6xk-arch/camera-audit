@@ -223,7 +223,7 @@ class MigrationTests(unittest.TestCase):
                 old.execute("INSERT INTO cameras VALUES (?, ?, ?, ?, ?)",
                             (CAMERA_IP, "2026-01-01", RTSP_URL, None, "admin"))
             with storage.database() as upgraded:
-                row = storage.get_camera(upgraded, CAMERA_IP)
+                row = upgraded.execute("SELECT * FROM cameras_legacy").fetchone()
                 self.assertEqual(row["rtsp_url"], RTSP_URL)
-                self.assertIsNone(row["device_key"])
-                self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], 2)
+                self.assertEqual(upgraded.execute("SELECT COUNT(*) FROM camera_connections").fetchone()[0], 0)
+                self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], 3)

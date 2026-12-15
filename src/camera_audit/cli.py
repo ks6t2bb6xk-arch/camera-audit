@@ -19,6 +19,7 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="camera-audit", description="Camera inventory and security audits on authorized networks")
     parser.add_argument("--version", action="version", version=__version__)
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("web", help="Open the browser interface")
     commands.add_parser("doctor", help="Check local dependencies")
     scope = commands.add_parser("scope", help="Manage the authorized CIDR allowlist")
     scope_cmd = scope.add_subparsers(dest="scope_command", required=True)
@@ -93,14 +94,15 @@ def _scope(args, db) -> int:
     return 0
 
 
-def _confirm_scan(cidr: str, non_private: bool, input_fn=None) -> bool:
+def _confirm_scan(cidr: str, non_private: bool, input_fn=None, quick: bool = False) -> bool:
     input_fn = input if input_fn is None else input_fn
     print(f"Target: {cidr}")
-    print("Profile: live host discovery; top 1,000 TCP ports; lightweight service/version detection (-T3).")
+    ports = "common camera ports" if quick else "top 1,000 TCP ports and common camera ports"
+    print(f"Profile: live host discovery; {ports}; lightweight service/version detection (-T3).")
     print("Confirm that you are authorized to scan this range.")
     if non_private:
         return input_fn(f"Type the exact CIDR to continue ({cidr}): ").strip() == cidr
-    return input_fn("Type 'yes' to start the scan: ").strip().lower() == "yes"
+    return input_fn("Start the scan? [y/N] ").strip().lower() in ("y", "yes")
 
 
 def _summary(report: dict) -> None:
@@ -170,38 +172,24 @@ def _cameras(args, db) -> int:
                 print(f"{host['ip']}: {', '.join(host['camera_evidence'])}")
         return 0
     if args.camera_command == "list":
-        for row in db.execute("SELECT * FROM cameras ORDER BY ip"):
-            rtsp_label = "[stored securely]" if row["rtsp_url_secret"] else "[redacted]" if row["rtsp_url"] and urlsplit(row["rtsp_url"]).query else row["rtsp_url"] or "-"
-            onvif_label = "[redacted]" if row["onvif_url"] and urlsplit(row["onvif_url"]).query else row["onvif_url"] or "-"
-            print(f"{row['ip']} | RTSP: {rtsp_label} | ONVIF: {onvif_label} | username: {row['username'] or '-'}")
+        query = "SELECT * FROM camera_connections WHERE approved_ip IS NOT NULL ORDER BY last_seen_ip"
+        for row in db.execute(query):
+            rtsp_label = "[stored securely]" if row["rtsp_url_secret"] else row["rtsp_url"] or "-"
+            print(f"{row['approved_ip']} | RTSP: {rtsp_label} | ONVIF: {row['onvif_url'] or '-'} | "
+                  f"username: {row['username'] or '-'}")
         return 0
     ip = str(ipaddress.ip_address(args.ip))
+    scan_id, host = storage.authorized_candidate(db, ip)
+    record = watch_flow._fresh_record(host, scan_id, db)
     if args.camera_command == "credentials":
-        scan_id, host = storage.authorized_candidate(db, ip)
-        device_key, _, identity_aux = storage.host_identity(host, scan_id)
-        camera = storage.get_camera(db, ip)
-        if camera is None:
-            connection = storage.get_connection(db, device_key)
-            if (connection is None or connection["approved_ip"] != ip
-                    or connection["identity_aux"] != identity_aux):
-                raise ValueError("Camera has not been approved.")
-            password = getpass.getpass("Camera password (stored in the system credential manager): ")
-            preview.save_password(device_key, password)
-            record = dict(connection)
-            record.update(username=args.username, auth_required=1)
-            storage.save_connection(db, record)
-            print("Credentials saved.")
-            return 0
-        if camera["device_key"] != device_key or camera["identity_aux"] != identity_aux:
-            raise ValueError("Device identity could not be verified. Approve this camera again.")
+        if record["approved_ip"] != ip:
+            raise ValueError("Camera has not been approved.")
         password = getpass.getpass("Camera password (stored in the system credential manager): ")
-        preview.save_password(device_key, password)
-        storage.save_camera(db, ip, camera["rtsp_url"], camera["onvif_url"], args.username,
-                            device_key, identity_aux, scan_id, bool(camera["rtsp_url_secret"]))
+        preview.save_password(record["device_key"], password)
+        record.update(username=args.username, auth_required=1)
+        storage.save_connection(db, record)
         print("Credentials saved.")
         return 0
-    scan_id, host = storage.authorized_candidate(db, ip)
-    device_key, _, identity_aux = storage.host_identity(host, scan_id)
     rtsp_url = args.rtsp_url
     onvif_url = args.onvif_url or host.get("onvif_url")
     if rtsp_url:
@@ -214,12 +202,15 @@ def _cameras(args, db) -> int:
         raise ValueError("Provide --rtsp-url or ensure an ONVIF endpoint has been discovered.")
     if args.username:
         password = getpass.getpass("Camera password (stored in the system credential manager): ")
-        preview.save_password(device_key, password)
+        preview.save_password(record["device_key"], password)
     secret_url = bool(rtsp_url and urlsplit(rtsp_url).query)
     if secret_url:
-        preview.save_stream_url(device_key, rtsp_url)
-    storage.save_camera(db, ip, None if secret_url else rtsp_url, onvif_url, args.username,
-                        device_key, identity_aux, scan_id, secret_url)
+        preview.save_stream_url(record["device_key"], rtsp_url)
+    record.update(approved_ip=ip, approved_at=storage.utc_now(),
+                  rtsp_url=None if secret_url else rtsp_url, rtsp_url_secret=int(secret_url),
+                  onvif_url=onvif_url, profile_token=None, username=args.username,
+                  auth_required=int(bool(args.username)), verification_status="unverified")
+    storage.save_connection(db, record)
     print(f"Camera approved: {ip}")
     return 0
 
@@ -227,23 +218,20 @@ def _cameras(args, db) -> int:
 def _preview(args, db) -> int:
     ip = str(ipaddress.ip_address(args.ip))
     scan_id, host = storage.authorized_candidate(db, ip)
-    device_key, identity_kind, identity_aux = storage.host_identity(host, scan_id)
-    camera = storage.get_camera(db, ip)
-    if camera is None:
+    record = watch_flow._fresh_record(host, scan_id, db)
+    if record["approved_ip"] != ip:
         raise ValueError("Camera has not been approved.")
-    if (camera["device_key"] != device_key or camera["identity_aux"] != identity_aux
-            or (identity_kind == "scan" and camera["approval_scan_id"] != scan_id)):
-        raise ValueError("Device identity could not be verified. Approve this camera again.")
-    password = preview.load_password(device_key) if camera["username"] else None
-    if camera["username"] and password is None:
+    username = record["username"]
+    password = preview.load_password(record["device_key"]) if username else None
+    if username and password is None:
         raise preview.PreviewError("Password not found in the credential store; use 'cameras credentials'.")
-    uri = camera["rtsp_url"] or (preview.load_stream_url(device_key) if camera["rtsp_url_secret"] else None)
+    uri = watch_flow._saved_url(record)
     if not uri:
-        if not camera["onvif_url"]:
+        if not record["onvif_url"]:
             raise ValueError("No usable stream URL is saved. Approve the camera again or use watch.")
-        uri = onvif.get_stream_uri(camera["onvif_url"], ip, camera["username"], password)
+        uri = onvif.get_stream_uri(record["onvif_url"], ip, username, password, record["profile_token"])
     print("Opening live preview. Press Ctrl+C to close it.")
-    if preview.play(uri, ip, camera["username"], password):
+    if preview.play(uri, ip, username, password):
         return 0
     raise preview.PreviewError("Preview ended before a video frame was received.")
 
@@ -256,9 +244,12 @@ def _watch(args, db) -> int:
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if not argv:
+        from . import terminal
+        return terminal.run()
+    args = _parser().parse_args(argv)
+    if args.command == "web":
         from . import web_ui
         return web_ui.serve()
-    args = _parser().parse_args(argv)
     try:
         if args.command == "doctor":
             return _doctor()

@@ -13,6 +13,13 @@ CAMERA_WORDS = re.compile(r"(?:camera|cam|onvif|hikvision|dahua|axis|reolink|amc
 CAMERA_VENDORS = re.compile(r"(?:hikvision|dahua|axis|reolink|amcrest|uniview|vivotek|hanwha)", re.I)
 
 
+RTSP_PORTS = (554, 8554, 10554)
+# Vendor control ports that on their own suggest a camera or recorder.
+CONTROL_PORTS = {34567: "XiongMai DVR", 37777: "Dahua"}
+# Scanned explicitly: several of these are missing from Nmap's top 1,000.
+CAMERA_PORTS = (80, 443, 2020, *RTSP_PORTS, 8000, 8080, 8899, *CONTROL_PORTS)
+
+
 class ScanError(RuntimeError):
     pass
 
@@ -119,8 +126,10 @@ def candidate_evidence(host: dict, onvif_url: str | None = None) -> list[str]:
     for port in host["ports"]:
         service = (port.get("service") or "").lower()
         product = " ".join(str(port.get(field) or "") for field in ("product", "extrainfo"))
-        if service == "rtsp" or port["port"] in (554, 8554):
+        if service == "rtsp" or port["port"] in RTSP_PORTS:
             evidence.append(f"RTSP indicator: TCP {port['port']}")
+        elif port["port"] in CONTROL_PORTS:
+            evidence.append(f"{CONTROL_PORTS[port['port']]} control port: TCP {port['port']}")
         elif CAMERA_WORDS.search(product):
             evidence.append(f"Camera-related service product: TCP {port['port']}")
     if CAMERA_WORDS.search(host.get("hostname") or ""):
@@ -130,7 +139,16 @@ def candidate_evidence(host: dict, onvif_url: str | None = None) -> list[str]:
     return list(dict.fromkeys(evidence))
 
 
-def scan(cidr: str, onvif_discovery=None, progress=None, cancel_event=None) -> list[dict]:
+def _service_scan(port_args: list[str], live_ips: list[str], network, cancel_event) -> dict[str, dict]:
+    # All addresses are obtained from Nmap XML and checked against the approved CIDR.
+    args = ["-sT", "-sV", "--version-light", *port_args, "-T3", "-Pn", "-oX", "-", *live_ips]
+    xml_text = _run_nmap(args, 1200, cancel_event) if cancel_event else _run_nmap(args, 1200)
+    return {host["ip"]: host for host in parse_nmap(xml_text)
+            if ipaddress.ip_address(host["ip"]) in network}
+
+
+def scan(cidr: str, onvif_discovery=None, progress=None, cancel_event=None,
+         quick: bool = False) -> list[dict]:
     network = ipaddress.ip_network(cidr, strict=True)
     if network.version != 4:
         raise ScanError("This version supports IPv4 CIDR scans only.")
@@ -142,12 +160,17 @@ def scan(cidr: str, onvif_discovery=None, progress=None, cancel_event=None) -> l
         return []
     if progress:
         progress("Fingerprinting services")
-    # All addresses are obtained from Nmap XML and checked against the approved CIDR.
-    service_args = ["-sT", "-sV", "--version-light", "--top-ports", "1000",
-                    "-T3", "-Pn", "-oX", "-", *live_ips]
-    service_xml = _run_nmap(service_args, 1200, cancel_event) if cancel_event else _run_nmap(service_args, 1200)
-    service_hosts = {host["ip"]: host for host in parse_nmap(service_xml)
-                     if ipaddress.ip_address(host["ip"]) in network}
+    camera_ports = ["-p", ",".join(map(str, sorted(CAMERA_PORTS)))]
+    if quick:
+        service_hosts = _service_scan(camera_ports, live_ips, network, cancel_event)
+    else:
+        # Nmap ignores --top-ports when -p is given, so the two lists need two passes.
+        service_hosts = _service_scan(["--top-ports", "1000"], live_ips, network, cancel_event)
+        for ip, extra in _service_scan(camera_ports, live_ips, network, cancel_event).items():
+            host = service_hosts.setdefault(ip, extra)
+            known = {port["port"] for port in host["ports"]}
+            host["ports"] = sorted(host["ports"] + [port for port in extra["ports"] if port["port"] not in known],
+                                   key=lambda port: port["port"])
     if progress:
         progress("Discovering ONVIF devices")
     if cancel_event and cancel_event.is_set():

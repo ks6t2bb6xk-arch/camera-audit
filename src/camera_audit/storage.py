@@ -10,6 +10,7 @@ import sqlite3
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 
 PRIVATE_LAN = tuple(ipaddress.ip_network(value) for value in
@@ -55,13 +56,6 @@ def database() -> sqlite3.Connection:
             cidr TEXT NOT NULL,
             report_json TEXT NOT NULL
         );
-        CREATE TABLE IF NOT EXISTS cameras (
-            ip TEXT PRIMARY KEY,
-            approved_at TEXT NOT NULL,
-            rtsp_url TEXT,
-            onvif_url TEXT,
-            username TEXT
-        );
         CREATE TABLE IF NOT EXISTS camera_connections (
             device_key TEXT PRIMARY KEY,
             identity_kind TEXT NOT NULL,
@@ -84,20 +78,41 @@ def database() -> sqlite3.Connection:
             payload_json TEXT NOT NULL
         );
     """)
-    columns = {row["name"] for row in connection.execute("PRAGMA table_info(cameras)")}
-    for name, declaration in (
-        ("device_key", "TEXT"),
-        ("identity_aux", "TEXT"),
-        ("approval_scan_id", "INTEGER"),
-        ("rtsp_url_secret", "INTEGER NOT NULL DEFAULT 0"),
-    ):
-        if name not in columns:
-            connection.execute(f"ALTER TABLE cameras ADD COLUMN {name} {declaration}")
-    version = connection.execute("PRAGMA user_version").fetchone()[0]
-    if version < 2:
-        connection.execute("PRAGMA user_version = 2")
+    _migrate_legacy_cameras(connection)
+    connection.execute("PRAGMA user_version = 3")
     connection.commit()
     return connection
+
+
+def _migrate_legacy_cameras(db: sqlite3.Connection) -> None:
+    """Move approvals from the pre-0.3 IP-keyed table into camera_connections.
+
+    The old table is renamed, not dropped. Rows without a device identity
+    (V0.1) are not carried over: those cameras need a new approval.
+    """
+    tables = {row["name"] for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if "cameras" not in tables:
+        return
+    for row in db.execute("SELECT * FROM cameras").fetchall():
+        old = dict(row)
+        key = old.get("device_key")
+        if not key:
+            continue
+        existing = get_connection(db, key)
+        if existing and (existing["approved_at"] or "") >= old["approved_at"]:
+            continue
+        secret = bool(old.get("rtsp_url_secret"))
+        record = dict(existing) if existing else {"device_key": key, "verification_status": "unverified"}
+        record.update(
+            identity_kind=key.split(":", 1)[0], identity_aux=old.get("identity_aux"),
+            last_seen_ip=old["ip"], approved_ip=old["ip"], approved_at=old["approved_at"],
+            rtsp_url=None if secret or urlsplit(old["rtsp_url"] or "").query else old["rtsp_url"],
+            rtsp_url_secret=int(secret),
+            onvif_url=None if urlsplit(old["onvif_url"] or "").query else old["onvif_url"],
+            username=old["username"], auth_required=int(bool(old["username"])))
+        save_connection(db, record)
+    if "cameras_legacy" not in tables:
+        db.execute("ALTER TABLE cameras RENAME TO cameras_legacy")
 
 
 def validate_scope(cidr: str, allow_non_private: bool) -> tuple[str, bool]:
@@ -172,28 +187,6 @@ def host_identity(host: dict, scan_id: int) -> tuple[str, str, str | None]:
 def scan_by_id(db: sqlite3.Connection, scan_id: int) -> dict | None:
     row = db.execute("SELECT report_json FROM scans WHERE id = ?", (scan_id,)).fetchone()
     return json.loads(row["report_json"]) if row else None
-
-
-def save_camera(db: sqlite3.Connection, ip: str, rtsp_url: str | None,
-                onvif_url: str | None, username: str | None,
-                device_key: str | None = None, identity_aux: str | None = None,
-                approval_scan_id: int | None = None, rtsp_url_secret: bool = False) -> None:
-    db.execute("""INSERT INTO cameras(ip, approved_at, rtsp_url, onvif_url, username,
-                  device_key, identity_aux, approval_scan_id, rtsp_url_secret)
-                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                  ON CONFLICT(ip) DO UPDATE SET approved_at=excluded.approved_at,
-                  rtsp_url=excluded.rtsp_url, onvif_url=excluded.onvif_url,
-                  username=excluded.username, device_key=excluded.device_key,
-                  identity_aux=excluded.identity_aux,
-                  approval_scan_id=excluded.approval_scan_id,
-                  rtsp_url_secret=excluded.rtsp_url_secret""",
-               (ip, utc_now(), rtsp_url, onvif_url, username,
-                device_key, identity_aux, approval_scan_id, int(rtsp_url_secret)))
-    db.commit()
-
-
-def get_camera(db: sqlite3.Connection, ip: str) -> sqlite3.Row | None:
-    return db.execute("SELECT * FROM cameras WHERE ip = ?", (ip,)).fetchone()
 
 
 def get_connection(db: sqlite3.Connection, device_key: str) -> sqlite3.Row | None:

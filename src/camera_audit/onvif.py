@@ -41,6 +41,23 @@ def _find_text(root: ET.Element, local_name: str) -> str | None:
     return None
 
 
+def _is_auth_fault(content: bytes) -> bool:
+    """Many cameras report bad or missing credentials as a SOAP fault on HTTP 400 or 500."""
+    if len(content) > 1_000_000:
+        return False
+    try:
+        root = ET.fromstring(content)
+    except ET.ParseError:
+        return False
+    for fault in root.iter():
+        if fault.tag.rsplit("}", 1)[-1] != "Fault":
+            continue
+        text = " ".join(item.text or "" for item in fault.iter()).lower()
+        if any(word in text for word in ("notauthorized", "not authorized", "failedauthentication")):
+            return True
+    return False
+
+
 def _device_uuid(root: ET.Element) -> str | None:
     for element in root.iter():
         if element.tag.rsplit("}", 1)[-1] == "EndpointReference":
@@ -125,7 +142,7 @@ def _request(url: str, ip: str, body: str, username: str | None, password: str |
                                  headers={"Content-Type": "application/soap+xml; charset=utf-8"},
                                  auth=HTTPDigestAuth(username, password) if username and password else None,
                                  timeout=8, allow_redirects=False)
-        if response.status_code == 401:
+        if response.status_code == 401 or _is_auth_fault(response.content):
             raise OnvifAuthRequired("ONVIF authentication is required or the credentials were rejected.")
         response.raise_for_status()
         if len(response.content) > 1_000_000:

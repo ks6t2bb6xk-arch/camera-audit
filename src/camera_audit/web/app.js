@@ -155,7 +155,7 @@
         cidr: target.cidr,
         kicker: "SCAN AUTHORIZATION",
         title: "Confirm your scan",
-        message: `Target: ${target.cidr}. The scan checks live hosts and the top 1,000 TCP ports with light service detection. Continue only if you are authorized to test this range.`,
+        message: `Target: ${target.cidr}. The scan checks live hosts and the top 1,000 TCP ports and common camera ports with light service detection. Continue only if you are authorized to test this range.`,
         confirmText: "Authorize & start",
         submit: async (answer, cancelled) => {
           if (cancelled) return;

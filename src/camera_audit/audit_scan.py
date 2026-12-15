@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from pathlib import Path
 from typing import Callable
 
@@ -9,17 +10,21 @@ from . import onvif, scanner, storage
 from .nvd import NVDClient, enrich_hosts
 
 
-SCAN_PROFILE = "nmap -sn; -sT -sV --version-light --top-ports 1000 -T3 -Pn"
+SCAN_PROFILE = "nmap -sn; -sT -sV --version-light --top-ports 1000 and camera ports -T3 -Pn"
+QUICK_PROFILE = "nmap -sn; -sT -sV --version-light camera ports -T3 -Pn"
 
 
 def run_scan(db, cidr: str, *, offline: bool = False, destination: Path | None = None,
              progress: Callable[[str], None] | None = None,
-             scan_fn=None, enrich_fn=None, cancel_event=None) -> tuple[int, dict, Path]:
+             scan_fn=None, enrich_fn=None, cancel_event=None,
+             quick: bool = False) -> tuple[int, dict, Path]:
     """Run an already approved scope and persist its evidence report."""
     scope = storage.get_scope(db, cidr)
     target = scope["cidr"]
     scan_fn = scan_fn or scanner.scan
     enrich_fn = enrich_fn or enrich_hosts
+    if quick:
+        scan_fn = partial(scan_fn, quick=True)
     if progress:
         progress("Discovering live hosts")
         scan_options = {"progress": progress}
@@ -41,7 +46,7 @@ def run_scan(db, cidr: str, *, offline: bool = False, destination: Path | None =
         "schema_version": 1,
         "created_at": storage.utc_now(),
         "cidr": target,
-        "scan_profile": SCAN_PROFILE,
+        "scan_profile": QUICK_PROFILE if quick else SCAN_PROFILE,
         "hosts": hosts,
         "note": "CVE matches indicate potential impact based on version/CPE data; they do not confirm a vulnerability or exploitation.",
     }

@@ -13,7 +13,7 @@ from dataclasses import dataclass
 
 DEFAULT_PATHS = ("", "live", "live/ch0", "stream1", "Streaming/Channels/101", "h264Preview_01_main")
 MAX_PATHS = 8
-MAX_ENDPOINTS = 12
+MAX_ENDPOINTS = 18  # three RTSP ports with the six default paths
 MAX_RESPONSE = 65_536
 MAX_HEADER = 16_384
 TIMEOUT = 2.5
@@ -54,6 +54,14 @@ def _paths(paths: tuple[str, ...] | list[str]) -> list[str]:
     return result
 
 
+def _strength(challenge: str) -> int:
+    lowered = challenge.lower()
+    if not lowered.startswith("digest"):
+        return 1 if lowered else 0
+    algorithm = re.search(r'algorithm="?([\w-]+)', lowered)
+    return 3 if algorithm is None or algorithm.group(1) == "md5" else 2
+
+
 def _read_response(sock: socket.socket, deadline: float, expect_body: bool) -> _Response:
     received = bytearray()
     while b"\r\n\r\n" not in received:
@@ -78,7 +86,10 @@ def _read_response(sock: socket.socket, deadline: float, expect_body: bool) -> _
     for line in lines[1:]:
         if ":" in line:
             key, value = line.split(":", 1)
-            headers[key.strip().lower()] = value.strip()
+            name, value = key.strip().lower(), value.strip()
+            # Cameras often offer several challenges; never let Basic replace Digest.
+            if name != "www-authenticate" or _strength(value) > _strength(headers.get(name, "")):
+                headers[name] = value
     try:
         length = int(headers["content-length"]) if "content-length" in headers else None
     except ValueError as exc:

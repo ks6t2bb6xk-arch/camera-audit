@@ -79,7 +79,7 @@ class StateTests(StateFixture, unittest.TestCase):
 
 class ScanTests(unittest.TestCase):
     def test_parse_and_scan_all_live_hosts(self):
-        with patch("camera_audit.scanner._run_nmap", side_effect=[DISCOVERY, SERVICES]) as run:
+        with patch("camera_audit.scanner._run_nmap", side_effect=[DISCOVERY, SERVICES, SERVICES]) as run:
             hosts = scanner.scan("192.168.1.0/24", lambda _: {"192.168.1.20": "http://192.168.1.20/onvif/device_service"})
         self.assertEqual([host["ip"] for host in hosts], ["192.168.1.20", "192.168.1.21"])
         self.assertTrue(hosts[0]["camera_candidate"])
@@ -187,8 +187,11 @@ class CLITests(StateFixture, unittest.TestCase):
         self.assertFalse(report["hosts"][1]["camera_candidate"])
         self.assertEqual(cli.main(["cameras", "approve", "192.168.1.20", "--rtsp-url", "rtsp://192.168.1.20/live"]), 0)
         with storage.database() as db:
-            self.assertIsNotNone(storage.get_camera(db, "192.168.1.20"))
-            self.assertIsNone(storage.get_camera(db, "192.168.1.21"))
+            rows = db.execute("SELECT approved_ip FROM camera_connections").fetchall()
+            self.assertEqual([row["approved_ip"] for row in rows], ["192.168.1.20"])
+        with patch.object(preview, "play", return_value=True) as play:
+            self.assertEqual(cli.main(["preview", "192.168.1.20"]), 0)
+        play.assert_called_once()
 
 
 if __name__ == "__main__":
