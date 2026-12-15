@@ -81,8 +81,34 @@ def _scan(db, raw_cidr: str | None, quick: bool) -> None:
           f"time: {int(time.monotonic() - progress.started)}s")
 
 
+STALE_AFTER = 86400
+
+
+def _seconds_since(created_at: str) -> float:
+    return (datetime.now(timezone.utc) - datetime.fromisoformat(created_at)).total_seconds()
+
+
+def _other_network(report: dict):
+    """Return the current network if the saved scan was taken somewhere else."""
+    try:
+        current = local_network.detect().network
+    except (ValueError, OSError):
+        return None
+    return None if current.overlaps(ipaddress.ip_network(report["cidr"])) else current
+
+
+def _outdated(report: dict) -> str | None:
+    """Say why a saved scan should not be presented as the current state."""
+    current = _other_network(report)
+    if current:
+        return f"The saved scan is from {report['cidr']}; this computer is on {current} now."
+    if _seconds_since(report["created_at"]) > STALE_AFTER:
+        return f"The saved scan is from {_age(report['created_at'])}."
+    return None
+
+
 def _age(created_at: str) -> str:
-    seconds = (datetime.now(timezone.utc) - datetime.fromisoformat(created_at)).total_seconds()
+    seconds = _seconds_since(created_at)
     for size, unit in ((86400, "d"), (3600, "h"), (60, "min")):
         if seconds >= size:
             return f"{int(seconds // size)} {unit} ago"
@@ -92,11 +118,8 @@ def _age(created_at: str) -> str:
 def _show(db, scan_id: int, report: dict, show_all: bool) -> list[dict]:
     hosts = [host for host in report["hosts"] if show_all or host.get("camera_candidate")]
     print(f"\n{_style('Camera Audit', '1')}  {report['cidr']}  ·  scanned {_age(report['created_at'])}")
-    try:
-        current = local_network.detect().network
-    except (ValueError, OSError):
-        current = None
-    if current and not current.overlaps(ipaddress.ip_network(report["cidr"])):
+    current = _other_network(report)
+    if current:
         print(_style(f"! This computer is on {current} now, so these devices are probably unreachable. "
                      "Press 's' to scan.", "33"))
     if not hosts:
@@ -143,10 +166,14 @@ def _pick(hosts: list[dict], value: str) -> dict:
 
 def _loop(db) -> int:
     show_all = False
-    if storage.latest_scan(db) is None:
-        print("No saved scan yet.")
+    latest = storage.latest_scan(db)
+    reason = "No saved scan yet." if latest is None else _outdated(latest[1])
+    if reason:
+        print(reason)
         try:
             _scan(db, None, True)
+        except (KeyboardInterrupt, EOFError):
+            print("\nCancelled.")
         except (ValueError, OSError, scanner.ScanError) as exc:
             print(f"Error: {exc}\nTry: s <CIDR>")
     redraw = True

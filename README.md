@@ -28,7 +28,7 @@ The existing `.[preview]` extra remains accepted for older installation instruct
 camera-audit
 ```
 
-The first run offers a quick scan of the default-route network and lists camera candidates. Type a number to watch that camera.
+It offers a quick scan when there is no saved scan, or the saved one is more than a day old or from another network; otherwise it lists the saved camera candidates. Type a number to watch that camera.
 
 | Key | Action |
 | --- | --- |

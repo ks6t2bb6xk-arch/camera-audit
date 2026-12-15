@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import ipaddress
 import os
 import tempfile
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import requests
@@ -96,7 +98,10 @@ class StateTests(unittest.TestCase):
         with storage.database() as db:
             storage.add_scope(db, "192.168.1.0/24", False)
             storage.save_scan(db, {"created_at": storage.utc_now(), "cidr": "192.168.1.0/24", "hosts": [host]})
-        with patch("builtins.input", side_effect=["9", "q"]), patch("builtins.print") as output:
+        here = local_network.LocalNetwork("en0", ipaddress.ip_address("192.168.1.5"),
+                                          ipaddress.ip_network("192.168.1.0/24"))
+        with patch("builtins.input", side_effect=["9", "q"]), patch("builtins.print") as output, \
+             patch.object(local_network, "detect", return_value=here):
             self.assertEqual(terminal.run(), 0)
         text = "\n".join(str(call.args[0]) for call in output.call_args_list if call.args)
         self.assertIn(IP, text)
@@ -142,6 +147,20 @@ class FollowUpTests(unittest.TestCase):
         with patch.object(preview, "_reachable", return_value=True):
             self.assertIsInstance(preview._failure(denied, IP, 554), preview.PreviewAuthError)
             self.assertNotIn("hunter2", str(preview._failure(secret, IP, 554)))
+
+
+class StaleScanTests(unittest.TestCase):
+    def outdated(self, cidr, age):
+        here = local_network.LocalNetwork("en0", ipaddress.ip_address("192.168.1.5"),
+                                          ipaddress.ip_network("192.168.1.0/24"))
+        created = (datetime.now(timezone.utc) - age).isoformat()
+        with patch.object(local_network, "detect", return_value=here):
+            return terminal._outdated({"cidr": cidr, "created_at": created})
+
+    def test_only_a_recent_scan_of_this_network_is_current(self):
+        self.assertIsNone(self.outdated("192.168.1.0/24", timedelta(hours=2)))
+        self.assertIn("day", self.outdated("192.168.1.0/24", timedelta(days=2)).replace(" d ago", " day"))
+        self.assertIn("192.168.0.0/24", self.outdated("192.168.0.0/24", timedelta(minutes=1)))
 
 
 class SavedLoginTests(unittest.TestCase):
