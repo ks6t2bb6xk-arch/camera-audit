@@ -8,6 +8,8 @@ import subprocess
 import time
 import xml.etree.ElementTree as ET
 
+from . import local_network
+
 
 CAMERA_WORDS = re.compile(r"(?:camera|cam|onvif|hikvision|dahua|axis|reolink|amcrest|uniview|vivotek)", re.I)
 CAMERA_VENDORS = re.compile(r"(?:hikvision|dahua|axis|reolink|amcrest|uniview|vivotek|hanwha)", re.I)
@@ -16,6 +18,8 @@ CAMERA_VENDORS = re.compile(r"(?:hikvision|dahua|axis|reolink|amcrest|uniview|vi
 RTSP_PORTS = (554, 8554, 10554)
 # Vendor control ports that on their own suggest a camera or recorder.
 CONTROL_PORTS = {34567: "XiongMai DVR", 37777: "Dahua"}
+# Nmap often labels routers (80, 443) and Apple AirPlay (5000, 7000) as RTSP.
+UNRELIABLE_RTSP_PORTS = (80, 443, 5000, 7000)
 # Scanned explicitly: several of these are missing from Nmap's top 1,000.
 CAMERA_PORTS = (80, 443, 2020, *RTSP_PORTS, 8000, 8080, 8899, *CONTROL_PORTS)
 
@@ -126,7 +130,8 @@ def candidate_evidence(host: dict, onvif_url: str | None = None) -> list[str]:
     for port in host["ports"]:
         service = (port.get("service") or "").lower()
         product = " ".join(str(port.get(field) or "") for field in ("product", "extrainfo"))
-        if service == "rtsp" or port["port"] in RTSP_PORTS:
+        labelled = service == "rtsp" and port["port"] not in UNRELIABLE_RTSP_PORTS
+        if labelled or port["port"] in RTSP_PORTS:
             evidence.append(f"RTSP indicator: TCP {port['port']}")
         elif port["port"] in CONTROL_PORTS:
             evidence.append(f"{CONTROL_PORTS[port['port']]} control port: TCP {port['port']}")
@@ -155,6 +160,17 @@ def scan(cidr: str, onvif_discovery=None, progress=None, cancel_event=None,
     discovery_args = ["-sn", "-oX", "-", str(network)]
     discovery = parse_nmap(_run_nmap(discovery_args, 300, cancel_event) if cancel_event else
                            _run_nmap(discovery_args, 300))
+    if progress:
+        progress("Discovering ONVIF devices")
+    if cancel_event and cancel_event.is_set():
+        raise ScanCancelled("Scan cancelled.")
+    found_onvif = onvif_discovery(network) if onvif_discovery else {}
+    if cancel_event and cancel_event.is_set():
+        raise ScanCancelled("Scan cancelled.")
+    # A camera may ignore the ping sweep and still answer ONVIF.
+    seen = {host["ip"] for host in discovery}
+    discovery += [{"ip": ip, "hostname": None, "mac": None, "mac_vendor": None, "ports": []}
+                  for ip in found_onvif if ip not in seen]
     live_ips = [host["ip"] for host in discovery if ipaddress.ip_address(host["ip"]) in network]
     if not live_ips:
         return []
@@ -171,20 +187,14 @@ def scan(cidr: str, onvif_discovery=None, progress=None, cancel_event=None,
             known = {port["port"] for port in host["ports"]}
             host["ports"] = sorted(host["ports"] + [port for port in extra["ports"] if port["port"] not in known],
                                    key=lambda port: port["port"])
-    if progress:
-        progress("Discovering ONVIF devices")
-    if cancel_event and cancel_event.is_set():
-        raise ScanCancelled("Scan cancelled.")
-    found_onvif = onvif_discovery(network) if onvif_discovery else {}
-    if cancel_event and cancel_event.is_set():
-        raise ScanCancelled("Scan cancelled.")
+    neighbors = local_network.neighbor_table()
     output = []
     for discovered in discovery:
         ip = discovered["ip"]
         if ip not in live_ips:
             continue
         host = service_hosts.get(ip, discovered)
-        host["mac"] = host.get("mac") or discovered.get("mac")
+        host["mac"] = host.get("mac") or discovered.get("mac") or neighbors.get(ip)
         host["mac_vendor"] = host.get("mac_vendor") or discovered.get("mac_vendor")
         host["hostname"] = host.get("hostname") or discovered.get("hostname")
         onvif_result = found_onvif.get(ip)

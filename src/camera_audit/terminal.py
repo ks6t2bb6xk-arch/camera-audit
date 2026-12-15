@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import sys
 import threading
@@ -91,6 +92,13 @@ def _age(created_at: str) -> str:
 def _show(db, scan_id: int, report: dict, show_all: bool) -> list[dict]:
     hosts = [host for host in report["hosts"] if show_all or host.get("camera_candidate")]
     print(f"\n{_style('Camera Audit', '1')}  {report['cidr']}  ·  scanned {_age(report['created_at'])}")
+    try:
+        current = local_network.detect().network
+    except (ValueError, OSError):
+        current = None
+    if current and not current.overlaps(ipaddress.ip_network(report["cidr"])):
+        print(_style(f"! This computer is on {current} now, so these devices are probably unreachable. "
+                     "Press 's' to scan.", "33"))
     if not hosts:
         print("No camera candidates. Press 'a' to see all devices, 'f' for a full scan.")
         return hosts

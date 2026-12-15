@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import requests
 
-from camera_audit import onvif, rtsp_discovery, scanner, storage, terminal
+from camera_audit import local_network, nvd, onvif, preview, rtsp_discovery, scanner, storage, terminal, watch
 
 
 IP = "192.168.1.20"
@@ -102,6 +102,82 @@ class StateTests(unittest.TestCase):
         self.assertIn(IP, text)
         self.assertIn("No device with that number", text)
         self.assertNotIn("\x1b[2J", text)
+
+
+class FollowUpTests(unittest.TestCase):
+    def test_neighbor_table_pads_macos_addresses_and_skips_broadcast(self):
+        output = ("? (192.168.1.20) at a:b:c:d:e:f on en0 ifscope [ethernet]\n"
+                  "? (192.168.1.21) at (incomplete) on en0\n"
+                  "? (192.168.1.255) at ff:ff:ff:ff:ff:ff on en0\n")
+        with patch.object(local_network, "_run", return_value=output):
+            self.assertEqual(local_network.neighbor_table(), {IP: "0A:0B:0C:0D:0E:0F"})
+
+    def test_onvif_only_device_is_scanned_and_gets_a_mac(self):
+        empty = "<nmaprun/>"
+        with patch.object(scanner, "_run_nmap", side_effect=[empty, nmap_xml(554)]), \
+             patch.object(local_network, "neighbor_table", return_value={IP: "0A:0B:0C:0D:0E:0F"}):
+            hosts = scanner.scan("192.168.1.0/24", lambda _: {IP: {"url": f"http://{IP}/o", "uuid": None}},
+                                 quick=True)
+        self.assertEqual([(host["ip"], host["mac"]) for host in hosts], [(IP, "0A:0B:0C:0D:0E:0F")])
+
+    def test_airplay_and_router_rtsp_labels_are_not_camera_evidence(self):
+        for number, expected in ((80, False), (7000, False), (554, True), (10554, True)):
+            host = {"ports": [{"port": number, "service": "rtsp"}], "hostname": None, "mac_vendor": None}
+            self.assertEqual(bool(scanner.candidate_evidence(host)), expected, number)
+
+    def test_failed_nvd_lookup_stays_visible(self):
+        class Client:
+            def lookup(self, cpe):
+                return [], "lookup_unavailable" if "one" in cpe else "live", None
+        host = {"ip": IP, "ports": [{"port": 80, "cpes": ["cpe:/a:v:one:1"]},
+                                    {"port": 81, "cpes": ["cpe:/a:v:two:1"]}]}
+        nvd.enrich_hosts([host], Client())
+        self.assertEqual(host["nvd_status"], "lookup_unavailable")
+
+    def test_preview_failure_names_the_cause_without_the_password(self):
+        secret = RuntimeError("rtsp://admin:hunter2@x")
+        denied = type("HTTPUnauthorizedError", (Exception,), {})("hunter2")
+        with patch.object(preview, "_reachable", return_value=False):
+            self.assertIsInstance(preview._failure(secret, IP, 554), preview.PreviewUnreachable)
+        with patch.object(preview, "_reachable", return_value=True):
+            self.assertIsInstance(preview._failure(denied, IP, 554), preview.PreviewAuthError)
+            self.assertNotIn("hunter2", str(preview._failure(secret, IP, 554)))
+
+
+class SavedLoginTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.env = patch.dict(os.environ, {"CAMERA_AUDIT_DATA_DIR": self.temp.name})
+        self.env.start()
+        self.db = storage.database()
+
+    def tearDown(self):
+        self.db.close()
+        self.env.stop()
+        self.temp.cleanup()
+
+    def test_onvif_login_survives_when_mac_becomes_known(self):
+        host = {"ip": IP, "mac": None, "onvif_uuid": "u1"}
+        record = watch._fresh_record(host, 1, self.db)
+        record.update(username="admin", approved_ip=IP)
+        storage.save_connection(self.db, record)
+        again = watch._fresh_record({**host, "mac": "0A:0B:0C:0D:0E:0F"}, 2, self.db)
+        self.assertEqual((again["username"], again["device_key"]), ("admin", "onvif:u1"))
+        moved = watch._fresh_record({**host, "ip": "192.168.1.99", "mac": "0A:0B:0C:0D:0E:0F"}, 3, self.db)
+        self.assertIsNone(moved["username"])
+
+    def test_unreachable_camera_does_not_ask_for_credentials(self):
+        storage.add_scope(self.db, "192.168.1.0/24", False)
+        host = {"ip": IP, "mac": None, "camera_candidate": True, "ports": []}
+        scan_id = storage.save_scan(self.db, {"created_at": storage.utc_now(), "cidr": "192.168.1.0/24",
+                                              "hosts": [host]})
+        record = watch._fresh_record(host, scan_id, self.db)
+        record.update(approved_ip=IP, rtsp_url=f"rtsp://{IP}:554/live")
+        storage.save_connection(self.db, record)
+        with patch("builtins.input", side_effect=["y"]), patch("builtins.print"), \
+             patch.object(preview, "play", side_effect=preview.PreviewUnreachable("unreachable")):
+            self.assertEqual(watch.watch_camera(self.db, IP, watch.ConsoleInteraction()), 1)
+        self.assertEqual(storage.get_connection(self.db, record["device_key"])["rtsp_url"], record["rtsp_url"])
 
 
 if __name__ == "__main__":

@@ -84,6 +84,25 @@ def _linux_addresses(interface: str) -> list[tuple[ipaddress.IPv4Address, ipaddr
     return found
 
 
+def neighbor_table() -> dict[str, str]:
+    """IP-to-MAC pairs the system already knows; reading them needs no root."""
+    command = ["arp", "-an"] if sys.platform == "darwin" else ["ip", "-4", "neigh", "show"]
+    try:
+        output = _run(command)
+    except (LocalNetworkError, OSError):
+        return {}
+    found = {}
+    for line in output.splitlines():
+        match = re.search(r"(\d+(?:\.\d+){3})\)?\s.*?\b((?:[0-9A-Fa-f]{1,2}:){5}[0-9A-Fa-f]{1,2})\b", line)
+        if not match:
+            continue
+        # macOS drops leading zeros. Skip broadcast and multicast entries.
+        octets = [int(part, 16) for part in match.group(2).split(":")]
+        if not octets[0] & 1:
+            found[match.group(1)] = ":".join(f"{octet:02X}" for octet in octets)
+    return found
+
+
 def detect() -> LocalNetwork:
     """Return the private IPv4 subnet on the default-route interface."""
     interface = _default_interface()

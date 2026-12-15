@@ -70,7 +70,12 @@ def _rtsp_ports(host: dict) -> list[int]:
 def _fresh_record(host: dict, scan_id: int, db) -> dict:
     key, kind, aux = storage.host_identity(host, scan_id)
     existing = storage.get_connection(db, key)
-    if existing and existing["identity_aux"] == aux:
+    matches = bool(existing) and existing["identity_aux"] == aux
+    if not existing and kind == "onvif" and aux:
+        # Saved before the MAC address was known: same ONVIF ID at the same IP.
+        existing = storage.get_connection(db, f"onvif:{host['onvif_uuid']}")
+        matches = bool(existing) and existing["identity_aux"] is None and existing["last_seen_ip"] == host["ip"]
+    if matches:
         record = dict(existing)
         if record["last_seen_ip"] != host["ip"]:
             record.update(rtsp_url=None, rtsp_url_secret=0, onvif_url=None, approved_ip=None,
@@ -324,8 +329,17 @@ def watch_camera(db, ip: str, interaction: Interaction,
             return 0
         try:
             opened = preview.play(url, host["ip"], username, password)
+        except preview.PreviewUnreachable as exc:
+            interaction.notice(f"Preview failed: {exc}")
+            return 1
         except preview.PreviewError as exc:
             interaction.notice(f"Preview failed: {exc}")
+            if not isinstance(exc, preview.PreviewAuthError):
+                if interaction.confirm("Forget the saved stream address and discover it again next time?"):
+                    record.update(rtsp_url=None, rtsp_url_secret=0, verification_status="unverified")
+                    storage.save_connection(db, record)
+                    interaction.notice("Saved stream address cleared. Select the camera again.")
+                return 1
             if not interaction.confirm("Update credentials and retry once?"):
                 return 1
             username, password = interaction.credentials(record.get("username"))

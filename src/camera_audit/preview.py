@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+import socket
 import subprocess
 import sys
 from urllib.parse import quote, urlsplit, urlunsplit
@@ -16,6 +17,36 @@ STREAM_URL_SERVICE_NAME = "camera-audit-stream-url"
 
 class PreviewError(RuntimeError):
     pass
+
+
+class PreviewAuthError(PreviewError):
+    pass
+
+
+class PreviewUnreachable(PreviewError):
+    pass
+
+
+def _reachable(ip: str, port: int) -> bool:
+    try:
+        with socket.create_connection((ip, port), timeout=3):
+            return True
+    except OSError:
+        return False
+
+
+def _failure(exc: Exception, ip: str, port: int) -> PreviewError:
+    """Explain a failed stream without repeating text that may hold the password."""
+    if not _reachable(ip, port):
+        return PreviewUnreachable(
+            f"{ip}:{port} is not reachable from this computer. Check that both are on the same "
+            "network, or scan again: the camera may have a new address.")
+    kind = type(exc).__name__
+    if "Unauthorized" in kind or "Forbidden" in kind:
+        return PreviewAuthError("The camera rejected the username or password.")
+    if "NotFound" in kind:
+        return PreviewError("The camera has no stream at this address path.")
+    return PreviewError(f"Could not open the live stream ({kind}).")
 
 
 def _keyring():
@@ -121,7 +152,7 @@ def play(uri: str, ip: str, username: str | None, password: str | None) -> bool:
         raise
     except Exception as exc:
         # PyAV exceptions may contain the full URL, including credentials.
-        raise PreviewError("Could not open the live stream; check the RTSP URL and credentials.") from None
+        raise _failure(exc, ip, urlsplit(uri).port or 554) from None
     finally:
         if player is not None:
             if player.stdin:

@@ -109,6 +109,11 @@ class NVDClient:
             return (json.loads(row["payload_json"]), "stale_cache", row["fetched_at"]) if row else ([], "lookup_unavailable", None)
 
 
+# Higher wins: one failed lookup must stay visible after later successes.
+STATUS_RANK = {"no_versioned_cpe": 0, "cache": 1, "live": 2, "stale_cache": 3,
+               "offline_unavailable": 4, "lookup_unavailable": 5}
+
+
 def enrich_hosts(hosts: list[dict], client: NVDClient, cancel_event=None) -> None:
     from .scanner import ScanCancelled
     memo: dict[str, tuple[list[dict], str, str | None]] = {}
@@ -130,7 +135,7 @@ def enrich_hosts(hosts: list[dict], client: NVDClient, cancel_event=None) -> Non
                 if cpe not in memo:
                     memo[cpe] = client.lookup(cpe)
                 findings, status, fetched_at = memo[cpe]
-                host["nvd_status"] = status
+                host["nvd_status"] = max(host["nvd_status"], status, key=STATUS_RANK.__getitem__)
                 for finding in findings:
                     if any(existing["id"] == finding["id"] for existing in host["vulnerabilities"]):
                         continue

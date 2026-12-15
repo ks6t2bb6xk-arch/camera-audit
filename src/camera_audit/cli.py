@@ -172,7 +172,9 @@ def _cameras(args, db) -> int:
                 print(f"{host['ip']}: {', '.join(host['camera_evidence'])}")
         return 0
     if args.camera_command == "list":
-        query = "SELECT * FROM camera_connections WHERE approved_ip IS NOT NULL ORDER BY last_seen_ip"
+        query = ("SELECT * FROM camera_connections WHERE approved_ip IS NOT NULL "
+                 "AND (rtsp_url IS NOT NULL OR rtsp_url_secret OR onvif_url IS NOT NULL OR username IS NOT NULL) "
+                 "ORDER BY last_seen_ip")
         for row in db.execute(query):
             rtsp_label = "[stored securely]" if row["rtsp_url_secret"] else row["rtsp_url"] or "-"
             print(f"{row['approved_ip']} | RTSP: {rtsp_label} | ONVIF: {row['onvif_url'] or '-'} | "
